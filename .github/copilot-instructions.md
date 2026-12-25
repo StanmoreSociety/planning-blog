@@ -51,10 +51,10 @@ independently verified. Flag any unknown consultation deadline for prompt
 manual checking.
 Centre maps on the latitude and longitude supplied by PlanNexus. Respect its
 geocode precision: label postcode-level coordinates as an approximate area,
-not the site or property. Use the `location-map.html` include for a keyless
-Google Maps link, or a local static map at zoom 16 when privately configured.
-If coordinates are missing or invalid, say so and do not invent a location.
-Avoid including private contact details.
+not the site or property. Use the `location-map.html` include for an
+OpenStreetMap view with a marker at those coordinates. If coordinates are
+missing or invalid, say so and do not invent a location. Avoid including
+private contact details.
 Never overwrite an existing draft or published post without user permission.
 Drafts are unpublished by Jekyll but are not private if pushed to this public
 repository.

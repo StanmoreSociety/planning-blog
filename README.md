@@ -112,43 +112,15 @@ project; its output is not legal advice and needs human review.
 Draft maps are centred on the latitude and longitude supplied by PlanNexus.
 Postcode- and street-level coordinates show approximate areas, **not verified
 property locations**. If coordinates are missing or invalid, do not invent a
-location. Published pages link to Google Maps without embedding an API key.
-Local previews can instead use Google Maps Static API at zoom 16 with a marker.
-
-For local previews, enable the Maps Static API and billing for a Google Maps
-key, store the key in `~/.googlemaps`, and create an ignored, owner-only Jekyll
-configuration:
-
-```sh
-python3 - <<'PY'
-import json
-import os
-from pathlib import Path
-
-key = Path("~/.googlemaps").expanduser().read_text().strip()
-if not key:
-    raise SystemExit("Google Maps key file is empty")
-path = Path(".planning-data/googlemaps.yml")
-path.parent.mkdir(parents=True, exist_ok=True)
-fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-os.fchmod(fd, 0o600)
-with os.fdopen(fd, "w") as config:
-    json.dump({"google_maps_api_key": key}, config)
-PY
-```
-
-The key is embedded in the resulting HTML and visible to anyone who can view
-the site or preview. Restrict it in Google Cloud, and use an appropriately
-restricted key and any required URL signing before publishing. Do not commit
-the key, private configuration, or generated preview. Without the private
-configuration, the site uses keyless Google Maps links instead of images.
+location. Pages embed an OpenStreetMap view with a marker; no map API key is
+needed. Map data is credited to OpenStreetMap contributors.
 
 `_drafts/` is unpublished by Jekyll, **not private**: drafts pushed to this
 public repository are visible. To preview locally:
 
 ```sh
 bundle install
-bundle exec jekyll serve --drafts --baseurl "" --config _config.yml,.planning-data/googlemaps.yml
+bundle exec jekyll serve --drafts --baseurl ""
 ```
 
 Review sources, policy currency, conclusions and privacy before moving an

@@ -1,5 +1,9 @@
-{% if site.google_maps_api_key %}
-<img src="https://maps.googleapis.com/maps/api/staticmap?center={{ include.latitude }},{{ include.longitude }}&amp;markers={{ include.latitude }},{{ include.longitude }}&amp;zoom=16&amp;size=400x400&amp;key={{ site.google_maps_api_key | url_encode | escape }}" width="400" height="400" style="max-width: 100%; height: auto" loading="lazy" alt="Map showing an approximate {{ include.precision | escape }} location">
+{% assign west = include.longitude | minus: 0.0042915 %}
+{% assign east = include.longitude | plus: 0.0042915 %}
+{% assign south = include.latitude | minus: 0.002665 %}
+{% assign north = include.latitude | plus: 0.002665 %}
+<iframe title="Map showing an approximate {{ include.precision | escape }} location" width="400" height="400" style="max-width: 100%; border: 1px solid #ccc" loading="lazy" src="https://www.openstreetmap.org/export/embed.html?bbox={{ west }}%2C{{ south }}%2C{{ east }}%2C{{ north }}&amp;layer=mapnik&amp;marker={{ include.latitude }}%2C{{ include.longitude }}"></iframe>
+<p><a href="https://www.openstreetmap.org/?mlat={{ include.latitude }}&amp;mlon={{ include.longitude }}#map=16/{{ include.latitude }}/{{ include.longitude }}">View the approximate location on OpenStreetMap</a>.</p>
 {% if include.precision == "postcode" %}
 <p>The marker shows the approximate postcode area, not a verified property location.</p>
 {% elsif include.precision == "street" %}
@@ -7,13 +11,4 @@
 {% else %}
 <p>Verify the marker location against the application documents.</p>
 {% endif %}
-{% else %}
-<p><a href="https://www.google.com/maps/search/?api=1&amp;query={{ include.latitude }},{{ include.longitude }}">View the approximate location on Google Maps</a>.</p>
-{% if include.precision == "postcode" %}
-<p>The marker shows the approximate postcode area, not a verified property location.</p>
-{% elsif include.precision == "street" %}
-<p>The marker shows an approximate street-level location, not a verified site location.</p>
-{% else %}
-<p>Verify the marker location against the application documents.</p>
-{% endif %}
-{% endif %}
+<p>Map data &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>.</p>
