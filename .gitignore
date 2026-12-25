@@ -1,0 +1,6 @@
+.planning-data/
+.venv/
+__pycache__/
+.bundle/
+_site/
+.jekyll-cache/

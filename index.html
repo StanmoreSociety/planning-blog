@@ -1,0 +1,12 @@
+---
+layout: default
+title: Stanmore planning
+---
+<h1>Stanmore planning</h1>
+<p>Updates on planning applications in HA7 under Harrow's planning authority.</p>
+{% for post in site.posts %}
+  <article>
+    <h2><a href="{{ post.url | relative_url }}">{{ post.title | escape }}</a></h2>
+    <p>{{ post.date | date: "%-d %B %Y" }}</p>
+  </article>
+{% endfor %}

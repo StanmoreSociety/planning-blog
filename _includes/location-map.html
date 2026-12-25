@@ -1,0 +1,19 @@
+{% if site.google_maps_api_key %}
+<img src="https://maps.googleapis.com/maps/api/staticmap?center={{ include.latitude }},{{ include.longitude }}&amp;markers={{ include.latitude }},{{ include.longitude }}&amp;zoom=16&amp;size=400x400&amp;key={{ site.google_maps_api_key | url_encode | escape }}" width="400" height="400" style="max-width: 100%; height: auto" loading="lazy" alt="Map showing an approximate {{ include.precision | escape }} location">
+{% if include.precision == "postcode" %}
+<p>The marker shows the approximate postcode area, not a verified property location.</p>
+{% elsif include.precision == "street" %}
+<p>The marker shows an approximate street-level location, not a verified site location.</p>
+{% else %}
+<p>Verify the marker location against the application documents.</p>
+{% endif %}
+{% else %}
+<p><a href="https://www.google.com/maps/search/?api=1&amp;query={{ include.latitude }},{{ include.longitude }}">View the approximate location on Google Maps</a>.</p>
+{% if include.precision == "postcode" %}
+<p>The marker shows the approximate postcode area, not a verified property location.</p>
+{% elsif include.precision == "street" %}
+<p>The marker shows an approximate street-level location, not a verified site location.</p>
+{% else %}
+<p>Verify the marker location against the application documents.</p>
+{% endif %}
+{% endif %}

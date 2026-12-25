@@ -1,0 +1,12 @@
+title: Stanmore planning
+description: Planning applications and draft assessments for HA7 in Harrow.
+url: "https://stanmoresociety.github.io"
+baseurl: "/planning-blog"
+markdown: kramdown
+exclude:
+  - Gemfile
+  - Gemfile.lock
+  - README.md
+  - requirements.txt
+  - scripts
+  - tests
