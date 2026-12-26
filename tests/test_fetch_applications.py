@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 
 SPEC = importlib.util.spec_from_file_location(
@@ -74,6 +75,71 @@ class ClassificationTests(unittest.TestCase):
 
 
 class DocumentTests(unittest.TestCase):
+    def test_manifest_paths_are_relative_to_the_application(self):
+        client = FakeClient([document(DOC1, "unique")], [{"key": "unique"}])
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            fetch, "extract_pdf", return_value=("downloaded", None)
+        ):
+            _, manifest = fetch.process(client, {"id": APP_ID}, Path(directory))
+            doc = manifest["documents"][0]
+            self.assertEqual(doc["pdf"], f"documents/{DOC1}.pdf")
+            self.assertEqual(doc["text"], f"documents/{DOC1}.txt")
+            self.assertTrue((Path(directory) / "applications" / APP_ID / doc["pdf"]).is_file())
+
+    def test_client_preserves_http_error_status(self):
+        client = fetch.Client("test-key")
+        with patch.object(client.opener, "open", side_effect=HTTPError(
+                "https://api.plannexus.io/document", 502, "Bad gateway", {}, None)):
+            with self.assertRaises(fetch.HTTPAPIError) as caught:
+                client.get("/document")
+        self.assertEqual(caught.exception.status, 502)
+
+    def test_temporary_download_failure_is_retried_after_a_minute(self):
+        client = FakeClient([document(DOC1, "unique")], [{"key": "unique"}])
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(client, "get", side_effect=[
+                    fetch.HTTPAPIError(502, "/document"), (b"%PDF-example", {}),
+                ]) as get, \
+                patch.object(fetch.time, "sleep") as sleep, \
+                patch.object(fetch, "extract_pdf", return_value=("downloaded", None)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            docs = fetch.prepare_documents(client, APP_ID, Path(directory))
+        self.assertEqual(docs[0]["status"], "downloaded")
+        self.assertEqual(get.call_count, 2)
+        sleep.assert_called_once_with(60)
+
+    def test_persistent_502_is_recorded_and_other_documents_are_processed(self):
+        client = FakeClient(
+            [document(DOC1, "first"), document(DOC2, "second")],
+            [{"key": "first"}, {"key": "second"}],
+        )
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(client, "get", side_effect=[
+                    fetch.HTTPAPIError(502, "/first"), fetch.HTTPAPIError(502, "/first"),
+                    (b"%PDF-example", {}),
+                ]) as get, \
+                patch.object(fetch.time, "sleep") as sleep, \
+                patch.object(fetch, "extract_pdf", return_value=("downloaded", None)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            docs = fetch.prepare_documents(client, APP_ID, Path(directory))
+        self.assertEqual([d["status"] for d in docs], ["download_failed", "downloaded"])
+        self.assertEqual(docs[0]["http_status"], 502)
+        self.assertEqual(fetch.ledger_blockers({"documents": docs}), {"document_fetch_temporary": 1})
+        self.assertEqual(get.call_count, 3)
+        sleep.assert_called_once_with(60)
+
+    def test_404_is_not_retried_and_is_recorded_separately(self):
+        client = FakeClient([document(DOC1, "unique")], [{"key": "unique"}])
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(client, "get", side_effect=fetch.HTTPAPIError(404, "/document")) as get, \
+                patch.object(fetch.time, "sleep") as sleep:
+            docs = fetch.prepare_documents(client, APP_ID, Path(directory))
+        self.assertEqual(docs[0]["status"], "download_failed")
+        self.assertEqual(docs[0]["http_status"], 404)
+        self.assertEqual(fetch.ledger_blockers({"documents": docs}), {"document_not_listed": 1})
+        get.assert_called_once()
+        sleep.assert_not_called()
+
     def test_extract_renders_text_and_image_only_pages(self):
         class Page:
             def __init__(self, text):
@@ -175,6 +241,69 @@ class PaginationTests(unittest.TestCase):
 
         with self.assertRaises(fetch.APIError):
             fetch.search(Delayed(), SINCE)
+
+
+class EvidenceStorageTests(unittest.TestCase):
+    def test_configured_storage_and_environment_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local = root / "local"
+            local.mkdir()
+            shared = root / "shared"
+            shared.mkdir()
+            override = root / "override"
+            override.mkdir()
+            (local / "storage.json").write_text(json.dumps({"evidence_directory": str(shared)}))
+            with patch.dict(fetch.os.environ, {}, clear=True):
+                self.assertEqual(fetch.evidence_directory(local), shared.resolve())
+            with patch.dict(fetch.os.environ, {"PLANNEXUS_DATA_DIR": str(override)}):
+                self.assertEqual(fetch.evidence_directory(local), override.resolve())
+
+    def test_missing_configured_storage_fails_instead_of_falling_back(self):
+        with tempfile.TemporaryDirectory() as directory:
+            local = Path(directory)
+            (local / "storage.json").write_text(json.dumps({
+                "evidence_directory": str(local / "missing"),
+            }))
+            with patch.dict(fetch.os.environ, {}, clear=True), self.assertRaisesRegex(
+                ValueError, "existing absolute directory"
+            ):
+                fetch.evidence_directory(local)
+
+    def test_new_search_uses_shared_storage_and_keeps_checkpoint_local(self):
+        app = {
+            "id": APP_ID, "reference": "PL/3328/26", "authority_name": "Harrow",
+            "postcode": "HA7 4JS", "first_published_at": "2099-12-22T00:00:00Z",
+        }
+
+        class Client:
+            def __init__(self, key):
+                pass
+
+            def json(self, path, params=None):
+                return app, {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local = root / "local"
+            local.mkdir()
+            shared = root / "shared"
+            shared.mkdir()
+            (local / "storage.json").write_text(json.dumps({"evidence_directory": str(shared)}))
+            key = root / "key"
+            key.write_text("test-key")
+            manifest = {"documents": [{"status": "downloaded"}], "ready_for_review": True}
+            with patch.object(fetch, "CACHE", local), patch.object(fetch, "LEDGER", root / "ledger.json"), \
+                    patch.object(fetch, "Client", Client), \
+                    patch.object(fetch, "search", return_value=(
+                        [app], datetime(2099, 12, 25, tzinfo=timezone.utc))), \
+                    patch.object(fetch, "process", return_value=(shared / "manifest.json", manifest)) as process, \
+                    patch.dict(fetch.os.environ, {"PLANNEXUS_API_KEY_FILE": str(key)}, clear=True), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(fetch.main([]), 0)
+            self.assertEqual(process.call_args.args[2], shared.resolve())
+            self.assertTrue((local / "state.json").exists())
+            self.assertFalse((shared / "state.json").exists())
 
 
 class CheckpointTests(unittest.TestCase):
@@ -288,6 +417,24 @@ class CheckpointTests(unittest.TestCase):
 
 
 class RetryLedgerTests(unittest.TestCase):
+    def test_explicit_references_retry_early_and_validate_all_before_starting(self):
+        other_id = "2d8399d8-80b4-4ef6-9c41-7ab2ebbd857a"
+        ledger = {"version": 1, "applications": {
+            APP_ID: {"reference": "PL/3328/26"},
+            other_id: {"reference": "PL/3346/26"},
+        }}
+        with patch.object(fetch, "retry_applications", return_value=[]) as retry:
+            self.assertEqual(fetch.retry_references(
+                object(), ledger, date(2026, 12, 26),
+                ["pl/3328/26", "PL/3346/26", "PL/3328/26"],
+            ), [])
+            self.assertEqual(retry.call_args.args[3], [APP_ID, other_id])
+            retry.reset_mock()
+            with self.assertRaisesRegex(ValueError, "PL/unknown"):
+                fetch.retry_references(object(), ledger, date(2026, 12, 26),
+                                       ["PL/3328/26", "PL/unknown"])
+            retry.assert_not_called()
+
     def test_calendar_month_and_blocker_recording(self):
         manifest = {
             "ready_for_review": False,
@@ -338,6 +485,34 @@ class RetryLedgerTests(unittest.TestCase):
         self.assertEqual(client.paths, [f"/v1/applications/{APP_ID}"])
         self.assertEqual(entry["status"], "ready_for_review")
         self.assertNotIn("next_retry", entry)
+
+    def test_explicit_retry_uses_shared_evidence_directory(self):
+        application = {
+            "id": APP_ID, "reference": "PL/3328/26", "authority_name": "Harrow",
+            "postcode": "HA7 4JS", "first_published_at": "2026-12-22T00:00:00Z",
+        }
+
+        class Client:
+            def json(self, path, params=None):
+                return application, {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shared = root / "shared"
+            shared.mkdir()
+            ledger = {"version": 1, "applications": {
+                APP_ID: {"reference": "PL/3328/26", "status": "blocked",
+                         "last_attempt": "2026-12-25", "next_retry": "2027-01-25",
+                         "blockers": {"non_pdf": 1}},
+            }}
+            manifest = {"ready_for_review": True, "documents": [{"status": "downloaded"}]}
+            with patch.object(fetch, "LEDGER", root / "ledger.json"), \
+                    patch.object(fetch, "process", return_value=(shared / "manifest.json", manifest)) as process, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(fetch.retry_references(
+                    Client(), ledger, date(2026, 12, 26), ["PL/3328/26"], shared
+                ), [])
+            self.assertEqual(process.call_args.args[2], shared)
 
     def test_early_failure_does_not_postpone_monthly_retry(self):
         manifest = {"ready_for_review": False, "documents": [

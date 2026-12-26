@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -38,6 +39,12 @@ class APIError(Exception):
     pass
 
 
+class HTTPAPIError(APIError):
+    def __init__(self, status, path):
+        self.status = status
+        super().__init__(f"PlanNexus returned HTTP {status} for {path}")
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         raise APIError("PlanNexus returned an unexpected redirect")
@@ -52,6 +59,37 @@ def parse_time(value):
 
 def timestamp(value):
     return value.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def evidence_directory(local_cache):
+    configured = os.environ.get("PLANNEXUS_DATA_DIR")
+    config_path = local_cache / "storage.json"
+    if configured is None and config_path.exists():
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        if not isinstance(config, dict):
+            raise ValueError("Invalid evidence storage configuration")
+        configured = config.get("evidence_directory")
+        if not isinstance(configured, str) or not configured:
+            raise ValueError("Evidence storage configuration requires evidence_directory")
+    if configured is None:
+        return local_cache
+    directory = Path(configured).expanduser()
+    if not directory.is_absolute() or not directory.is_dir():
+        raise ValueError("Configured evidence directory must be an existing absolute directory")
+    return directory.resolve()
+
+
+def portable_document_paths(documents, directory):
+    directory = directory.resolve()
+    for document in documents:
+        for field in ("pdf", "text", "other_file"):
+            if document.get(field):
+                document[field] = str(Path(document[field]).resolve().relative_to(directory))
+        if "rendered_pages" in document:
+            document["rendered_pages"] = [
+                str(Path(page).resolve().relative_to(directory)) for page in document["rendered_pages"]
+            ]
+    return documents
 
 
 class Client:
@@ -70,7 +108,7 @@ class Client:
             with self.opener.open(request, timeout=90) as response:
                 return response.read(), response.headers
         except urllib.error.HTTPError as error:
-            raise APIError(f"PlanNexus returned HTTP {error.code} for {path}") from error
+            raise HTTPAPIError(error.code, path) from error
         except urllib.error.URLError as error:
             raise APIError(f"PlanNexus request failed for {path}: {error.reason}") from error
 
@@ -80,6 +118,17 @@ class Client:
             return json.loads(data), headers
         except (ValueError, UnicodeDecodeError) as error:
             raise APIError(f"PlanNexus returned invalid JSON for {path}") from error
+
+
+def download_document(client, path):
+    for attempt in range(2):
+        try:
+            return client.get(path)
+        except HTTPAPIError as error:
+            if error.status != 502 or attempt == 1:
+                raise
+            print("Document download returned HTTP 502; retrying once after 60 seconds.", file=sys.stderr)
+            time.sleep(60)
 
 
 def search(client, since):
@@ -187,7 +236,14 @@ def prepare_documents(client, application_id, directory):
             record.update(status="manual_required", reason="Downloaded document is not a PDF", other_file=str(other_path))
         else:
             if not pdf_path.exists():
-                data, _ = client.get(f"{path}/{key}/file")
+                try:
+                    data, _ = download_document(client, f"{path}/{key}/file")
+                except APIError as error:
+                    record.update(status="download_failed", reason=str(error))
+                    if isinstance(error, HTTPAPIError):
+                        record["http_status"] = error.status
+                    documents.append(record)
+                    continue
                 if not data.startswith(b"%PDF-"):
                     other_path.write_bytes(data)
                     record.update(status="manual_required", reason="Downloaded document is not a PDF", other_file=str(other_path))
@@ -215,7 +271,9 @@ def process(client, application, cache):
         "ready_for_review": False,
     }
     try:
-        manifest["documents"] = prepare_documents(client, application_id, directory / "documents")
+        manifest["documents"] = portable_document_paths(
+            prepare_documents(client, application_id, directory / "documents"), directory
+        )
         manifest["ready_for_review"] = all(d["status"] == "downloaded" for d in manifest["documents"])
     except (APIError, KeyError, ValueError, OSError) as error:
         manifest["error"] = str(error)
@@ -279,6 +337,12 @@ def ledger_blockers(manifest):
             kind = "non_pdf"
         elif document["status"] == "unreadable":
             kind = "unreadable_pdf"
+        elif document["status"] == "download_failed" and document.get("http_status") == 502:
+            kind = "document_fetch_temporary"
+        elif document["status"] == "download_failed" and document.get("http_status") == 404:
+            kind = "document_not_listed"
+        elif document["status"] == "download_failed":
+            kind = "document_download_error"
         else:
             kind = "other_document_error"
         blockers[kind] += 1
@@ -311,13 +375,12 @@ def record_attempt(path, ledger, application_id, reference, manifest, today):
     temporary.replace(path)
 
 
-def retry_due(client, ledger, today):
+def retry_applications(client, ledger, today, application_ids, evidence_dir=None):
     issues = []
-    attempted = 0
-    for application_id, entry in sorted(ledger["applications"].items()):
-        if entry["status"] != "blocked" or date.fromisoformat(entry["next_retry"]) > today:
-            continue
-        attempted += 1
+    if evidence_dir is None:
+        evidence_dir = CACHE
+    for application_id in application_ids:
+        entry = ledger["applications"][application_id]
         reference = entry["reference"]
         try:
             detail, _ = client.json(f"/v1/applications/{application_id}")
@@ -326,20 +389,44 @@ def retry_due(client, ledger, today):
             classification = classify(detail, datetime.min.replace(tzinfo=timezone.utc))
             if classification != "in_scope":
                 raise APIError(f"Application scope requires manual review: {classification}")
-            path, manifest = process(client, detail, CACHE)
+            path, manifest = process(client, detail, evidence_dir)
             reference = detail.get("reference", reference)
             print(f"{reference}: {path}")
         except (APIError, OSError, ValueError, KeyError) as error:
             manifest = {"ready_for_review": False, "documents": [], "error": str(error)}
         record_attempt(LEDGER, ledger, application_id, reference, manifest, today)
         if not manifest["ready_for_review"]:
-            reason = manifest.get("error") or "documents still require attention"
+            reason = manifest.get("error") or ", ".join(
+                f"{kind}: {count}" for kind, count in sorted(ledger_blockers(manifest).items())
+            )
             issues.append(f"{reference}: {reason}")
         else:
             print("  PDFs downloaded; all sources still require human review.")
-    if not attempted:
-        print("No blocked applications are due for retry.")
     return issues
+
+
+def retry_due(client, ledger, today, evidence_dir=None):
+    application_ids = [
+        application_id for application_id, entry in sorted(ledger["applications"].items())
+        if entry["status"] == "blocked" and date.fromisoformat(entry["next_retry"]) <= today
+    ]
+    if not application_ids:
+        print("No blocked applications are due for retry.")
+    return retry_applications(client, ledger, today, application_ids, evidence_dir)
+
+
+def retry_references(client, ledger, today, references, evidence_dir=None):
+    application_ids = []
+    for reference in references:
+        matches = [
+            application_id for application_id, entry in ledger["applications"].items()
+            if entry["reference"].casefold() == reference.casefold()
+        ]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one ledger entry for {reference}; found {len(matches)}")
+        if matches[0] not in application_ids:
+            application_ids.append(matches[0])
+    return retry_applications(client, ledger, today, application_ids, evidence_dir)
 
 
 def main(argv=None):
@@ -347,6 +434,8 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--since", help="First publication timestamp, ISO 8601 with timezone")
     mode.add_argument("--retry-due", action="store_true", help="Retry blocked applications due for review")
+    mode.add_argument("--retry", action="append", metavar="REFERENCE",
+                      help="Retry a ledger application by reference now; repeat for multiple applications")
     args = parser.parse_args(argv)
     key_path = Path(os.environ.get("PLANNEXUS_API_KEY_FILE", "~/.plannexus")).expanduser()
     try:
@@ -357,9 +446,11 @@ def main(argv=None):
         client = Client(key)
         now = datetime.now(timezone.utc)
         CACHE.mkdir(parents=True, exist_ok=True)
+        evidence_dir = evidence_directory(CACHE)
         ledger = load_ledger(LEDGER)
-        if args.retry_due:
-            issues = retry_due(client, ledger, now.date())
+        if args.retry_due or args.retry:
+            issues = (retry_due(client, ledger, now.date(), evidence_dir) if args.retry_due
+                      else retry_references(client, ledger, now.date(), args.retry, evidence_dir))
             if issues:
                 print("\nIncomplete retries:", file=sys.stderr)
                 for issue in issues:
@@ -400,14 +491,17 @@ def main(argv=None):
                 record_attempt(LEDGER, ledger, application_id, detail.get("reference"), manifest, now.date())
                 issues.append(f"{detail.get('reference', application_id)}: {classification}")
             elif classification == "in_scope":
-                path, manifest = process(client, detail, CACHE)
+                path, manifest = process(client, detail, evidence_dir)
                 record_attempt(LEDGER, ledger, application_id, detail.get("reference"), manifest, now.date())
                 missing = sum(d["status"] != "downloaded" for d in manifest["documents"])
-                print(f"{detail['reference']}: {path.relative_to(ROOT)}")
+                print(f"{detail['reference']}: {path}")
                 if manifest.get("error"):
                     issues.append(f"{detail['reference']}: {manifest['error']}")
                 elif missing:
-                    issues.append(f"{detail['reference']}: {missing} documents need manual attention")
+                    blockers = ", ".join(
+                        f"{kind}: {count}" for kind, count in sorted(ledger_blockers(manifest).items())
+                    )
+                    issues.append(f"{detail['reference']}: {missing} documents need attention ({blockers})")
                 else:
                     print("  PDFs downloaded; all sources and drawings still require review.")
         if issues:

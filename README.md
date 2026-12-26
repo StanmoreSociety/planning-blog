@@ -30,7 +30,7 @@ its first-publication date. Later successful runs resume from the previous
 server checkpoint with a one-day overlap; failed runs do not advance it. The
 first successful run after the scope changes also looks back at least seven
 days, so an older checkpoint cannot hide newly included wards. The checkpoint
-and evidence are local to this checkout. To choose a different
+is local to this checkout. To choose a different
 starting point without changing the saved checkpoint:
 
 ```sh
@@ -61,6 +61,20 @@ search and its checkpoint:
 .venv/bin/python scripts/fetch_applications.py --retry-due
 ```
 
+To retry specific applications already in the ledger immediately, without
+waiting for their monthly retry dates:
+
+```sh
+.venv/bin/python scripts/fetch_applications.py --retry PL/2919/26 --retry PL/2969/26 --retry PL/3317/26
+```
+
+For document downloads, an HTTP 502 is treated as a temporary fetch failure
+and retried once after 60 seconds. If it still fails, the document remains
+blocked for later retry; other documents are processed. A document HTTP 404
+is not retried immediately: PlanNexus reports that the council no longer
+lists the file, so check the current council record. Historical 404s from
+before the provider corrected its handling may instead have been temporary.
+
 An unsuccessful retry records the latest blocker categories and a new retry
 date. If the listing cannot be retrieved, earlier blocker counts remain as
 last-known information. Once all documents are acquired and rendered, the
@@ -71,18 +85,36 @@ An earlier application whose decision evidence is needed for a current
 assessment can have its own ledger entry; resolving that entry still requires
 a reviewer to complete the current application's assessment.
 
-The ledger is currently only in this worktree until changes are explicitly
-shared. Each worktree has its own ignored evidence cache, so a fresh worktree
-cannot see files supplied here and may incur paid download charges again.
-Manually supplied files must be made available in the worktree doing the
-retry. No monthly schedule or automatic sharing is configured. In particular,
-check consultation deadlines promptly instead of waiting for a retry.
+Ledger changes must be explicitly shared. By default each worktree has its own
+ignored evidence cache; configure each worktree to use the same evidence
+directory to avoid unnecessary downloads. No monthly schedule or automatic
+Git synchronisation is configured. In particular, check consultation
+deadlines promptly instead of waiting for a retry.
 
 ## Evidence and drafts
 
-The fetcher writes a manifest and PDFs under `.planning-data/applications/`.
-That directory is ignored by Git and should be treated as potentially
-sensitive. It uses paid PlanNexus document downloads, caches PDFs to avoid
+By default the fetcher writes a manifest and PDFs under
+`.planning-data/applications/`, which is ignored by Git. To use an existing
+shared evidence directory, set `PLANNEXUS_DATA_DIR` to its absolute path, or
+create the ignored file `.planning-data/storage.json` with:
+
+```json
+{"evidence_directory": "/absolute/path/to/private/planning-data"}
+```
+
+The environment variable takes precedence. A configured directory must
+already exist; if it is unavailable, the fetcher stops rather than silently
+using a different cache. Configuration and the search checkpoint remain local
+to each worktree. The public retry ledger remains in this repository, not in
+the evidence directory. Avoid concurrent fetches into the same shared folder.
+
+The evidence directory can contain sensitive information and must remain
+private. It is not automatically committed or pushed. Manifest paths for
+`pdf`, `text`, `other_file` and `rendered_pages` are relative to the
+application folder containing the manifest; a referenced file may not exist
+when its download or extraction failed. `ready_for_review` means acquisition
+completed, not that any page has been reviewed. The workflow uses paid
+PlanNexus document downloads, caches PDFs to avoid
 repeat charges, and extracts available PDF text. On macOS, every PDF page is
 rendered with Swift and PDFKit; its path appears in the manifest. Review every
 page, including photographs, diagrams and form fields: extracted text alone
@@ -90,9 +122,10 @@ can miss important visual evidence.
 
 An incomplete listing, duplicate download key, non-PDF, unreadable PDF or
 failed download blocks assessment. Inspect the manifest for each affected
-application. For a missing PDF, obtain the correct file through the council's
-normal public interface, verify it matches the manifest entry, save it as the
-indicated `pdf` path, and rerun the fetch. Non-PDF documents remain blocked:
+application. For a document whose 502 persists, retry later; for a missing
+PDF, obtain the correct file through the council's normal public interface if
+necessary, verify it matches the manifest entry, save it as the indicated
+`pdf` path, and rerun the fetch. Non-PDF documents remain blocked:
 the current workflow cannot review them, and renaming them to `.pdf` does not
 make them PDFs. Do not circumvent portal access challenges. The automatic
 renderer needs macOS Swift and PDFKit; without them, PDF evidence blocks

@@ -29,29 +29,27 @@
     "c3d7ff42-df78-40d5-8f75-60609b69aeb0": {
       "reference": "PL/2919/26",
       "status": "blocked",
-      "last_attempt": "2026-12-25",
+      "last_attempt": "2026-12-26",
       "blockers": {
-        "retrieval_or_scope_error": 1
+        "document_fetch_temporary": 1
       },
       "next_retry": "2027-01-25"
     },
     "bdeb9b82-243b-4f15-9821-d2737f4d5aa3": {
       "reference": "PL/2969/26",
       "status": "blocked",
-      "last_attempt": "2026-12-25",
+      "last_attempt": "2026-12-26",
       "blockers": {
-        "retrieval_or_scope_error": 1
+        "non_pdf": 1,
+        "document_fetch_temporary": 1
       },
       "next_retry": "2027-01-25"
     },
     "f4b77f4f-6f7b-49c5-94a5-91b4d459f8b3": {
       "reference": "PL/3317/26",
-      "status": "blocked",
-      "last_attempt": "2026-12-25",
-      "blockers": {
-        "retrieval_or_scope_error": 1
-      },
-      "next_retry": "2027-01-25"
+      "status": "ready_for_review",
+      "last_attempt": "2026-12-26",
+      "blockers": {}
     },
     "89456710-d463-4e7e-8d03-1bb751378d2d": {
       "reference": "PL/3304/26",
